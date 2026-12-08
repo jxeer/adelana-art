@@ -3,6 +3,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 import chatHandler from "./api/collector/chat.ts";
+import { logCorsConfiguration } from "./lib/cors.js";
 
 dotenv.config();
 
@@ -35,7 +36,14 @@ async function startServer() {
   app.use(express.json());
 
   // API Route: Collector Concierge Dialogue
-  app.post("/api/collector/chat", async (req, res) => {
+  //
+  // `app.all` rather than `app.post` so that the OPTIONS preflight and any
+  // other method reach the handler. The handler answers OPTIONS itself (204
+  // with the CORS headers) and rejects everything except POST with 405. Using
+  // `app.post` would leave the preflight to the SPA fallback, which answers
+  // with index.html and no CORS headers — the browser then reports a CORS
+  // error instead of the real problem.
+  app.all("/api/collector/chat", async (req, res) => {
     await chatHandler(req as any, res as any);
   });
 
@@ -65,6 +73,9 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
+    // Log the CORS allowlist on boot so a misconfigured deployment is visible
+    // in the logs rather than surfacing later as a browser CORS error.
+    logCorsConfiguration();
     console.log(`Adelana Art Museum Server listening on http://0.0.0.0:${PORT}`);
   });
 }

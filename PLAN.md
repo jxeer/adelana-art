@@ -18,10 +18,15 @@ Working single-page app, git history complete, deployable. Nothing is broken; wh
 React 19 · TypeScript · Vite 6 · Tailwind v4 (`@tailwindcss/vite`) · `motion` (Framer Motion successor) · `lucide-react` · Express 4 · `@google/genai`
 
 ### Architecture
-- `server.ts` — Express host on port 3000. Mounts the concierge API route, then either Vite in middleware mode (dev) or static `dist/` with SPA fallback (prod). Single origin, so no CORS/proxy config needed.
-- `api/collector/chat.ts` — Gemini-backed concierge endpoint. System instruction encodes the brand voice and the 8-step fabrication process; falls back from `gemini-3.5-flash` → `gemini-3-flash` on 503 overload with a 1.5s backoff.
+**Split deployment (as of 2026-12-08):** the frontend is on Vercel at `https://www.adelana.art`; the backend is being moved to Railway. The two are now different origins, so CORS is required — the earlier "single origin, no CORS needed" note no longer applies.
+
 - `src/App.tsx` — owns `activeSection` + `selectedArtworkId` state and renders one section at a time with `AnimatePresence`. No router by design (deliberate: transitions are curated, not URL-driven).
 - `src/data.ts` — the collection: 6 artworks + 9 atelier phases. Single source of truth for both UI and the AI context.
+- `api/collector/chat.ts` — Gemini-backed concierge endpoint. System instruction encodes the brand voice and the 8-step fabrication process; falls back from `gemini-3.5-flash` → `gemini-3-flash` on 503 overload with a 1.5s backoff. Runs unchanged in **both** places: as a Vercel serverless function (Vercel auto-detects the root `api/` directory) and as an Express route on Railway.
+- `lib/cors.ts` — shared CORS allowlist + preflight handling, used by the Vercel function and the Express server so the rules live in one place. Lives outside `api/` on purpose: Vercel turns every file under `api/` into a route.
+- `server.ts` — Express host for Railway. Serves `/api/collector/chat`, `/healthz`, and (optionally) the static `dist/` with SPA fallback. Honours `PORT`.
+- `vercel.json` — Vercel build config plus the SPA rewrite. Without the rewrite, deep links such as `/gallery` returned **404** on the live site (verified 2026-12-08).
+- `railway.json` — Railway build/start commands and `/healthz` health check.
 
 ### Section Map
 | Section | Component | Purpose |
@@ -34,8 +39,14 @@ React 19 · TypeScript · Vite 6 · Tailwind v4 (`@tailwindcss/vite`) · `motion
 | ambient audio | `Header.tsx` + `utils/ambient-tone.ts` | `room-tone.wav`, WebAudio-generated reactive tone |
 
 ### Env
-- `GEMINI_API_KEY` — required, server-side only. Never expose to the client.
-- `APP_URL` — used for self-referential links on deploy.
+| Variable | Where | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | server-side only | Gemini API access. Never prefix with `VITE_` — Vite inlines those into the client bundle. Set on Vercel (done) and on Railway. |
+| `CORS_ALLOWED_ORIGINS` | server-side | Comma-separated origin allowlist for the concierge endpoint. Defaults to **deny**; the server logs the active list on boot. Set on Vercel (done) and on Railway. |
+| `PORT` | server-side | Listen port. Injected by Railway/Cloud Run; falls back to 3000. |
+| `APP_URL` | server-side | Declared in `.env.example` but **not referenced anywhere in the code** — either wire it up or delete it. |
+| `VITE_API_BASE_URL` | build-time, client | Origin of the concierge API. Empty = same origin. Vite inlines it at build time, so it must be set on Vercel *before* a rebuild. |
+| `VITE_FORMSPREE_ENDPOINT` | build-time, client | Formspree form for collector inquiries. Defaults to the production form ID. |
 
 ---
 
@@ -58,17 +69,35 @@ React 19 · TypeScript · Vite 6 · Tailwind v4 (`@tailwindcss/vite`) · `motion
 
 ### 2. Inquiry form — verify before launch
 `Concierge.tsx:130` POSTs to a hardcoded Formspree endpoint (`formspree.io/f/mojgeblr`), added in commit `0573064`. Needs:
+- [x] Move the endpoint to an env var if more than one environment (prod/staging) will exist — now `VITE_FORMSPREE_ENDPOINT`, defaulting to the production form ID so the live site is unchanged
 - [ ] Confirm the form ID is live and delivers to the intended inbox
-- [ ] Move the endpoint to an env var if more than one environment (prod/staging) will exist
 - [ ] Confirm spam protection (Formspree honeypot/recaptcha) is enabled
 - [ ] Verify required fields match what the studio actually needs
 
 ### 3. Deployment config
-- [ ] Confirm target (Cloud Run per `metadata.json` / AI Studio, or elsewhere)
-- [ ] Set `NODE_ENV=production` so the static-serve path in `server.ts` is used
-- [x] Add a `PORT` env fallback — was hardcoded to `3000`, which Cloud Run assigns dynamically. Now `const PORT = Number(process.env.PORT) || 3000;` (verified by booting on `PORT=3101`)
-- [x] Health check route — `GET /healthz` → `{"status":"ok"}`, registered **before** the SPA fallback `app.get("*")` so the catch-all cannot swallow it (verified in both dev and prod)
-- [x] Deployment blocker cleared — the production bundle now boots, so the target platform can actually be reached
+**Status 2026-12-08:** frontend is LIVE on Vercel at `https://www.adelana.art` (project `jxeers-projects/adelana-art`, auto-deploys from `main` on every push). The backend is *also* currently live on Vercel as a serverless function — Vercel auto-detects the root `api/` directory, so `api/collector/chat.ts` is served at `/api/collector/chat` and works today (verified: real Gemini reply).
+
+Tooling audit (on this machine): `vercel` CLI **v68.6.0, authenticated as `jxeer`**, project linked via `.vercel/` (gitignored) · `railway` **not installed**, but an account token exists in `~/.railway/config.json` (bound to a different project, "adequate-balance") · `gcloud` **not installed** · `docker` **not installed**.
+
+The app is a long-running Express server that holds a server-side `GEMINI_API_KEY` and serves both static files and a Gemini endpoint, so it cannot go on a static host — the key must stay server-side.
+
+- [x] Confirm target — **frontend Vercel, backend Railway**
+- [x] `PORT` env fallback — was hardcoded to `3000`, which Cloud Run/Railway assign dynamically. Now `const PORT = Number(process.env.PORT) || 3000;`
+- [x] Health check route — `GET /healthz` → `{"status":"ok"}`, registered **before** the SPA fallback `app.get("*")` so the catch-all cannot swallow it; wired into `railway.json` as `healthcheckPath`
+- [x] CORS for the split origin — `lib/cors.ts` shared by the Vercel function and the Express server. Preflight → 204 with `Access-Control-Allow-Origin`; disallowed origin → 403 preflight and no allow header on the real response. Allowlist defaults to **deny** and is logged on boot.
+- [x] `CORS_ALLOWED_ORIGINS` set on the Vercel project for both Production and Preview: `https://www.adelana.art,*.jxeers-projects.vercel.app` — this also stops third-party sites from spending the studio's Gemini quota
+- [x] SPA rewrite for Vercel — `vercel.json` adds `/(.*) → /index.html`. Verified on a preview: `/gallery` now returns 200 HTML (it returned **404** on production before this)
+- [x] Server bundle moved out of the static web root — `esbuild` now emits `build/server.cjs` instead of `dist/server.cjs`, so the server source and its sourcemap are no longer publicly served from `dist/`
+- [x] `npm start` → `node build/server.cjs`; `npm run clean` → `rm -rf dist build`
+- [ ] **Deploy the backend to Railway** — install the CLI (`npm i -g @railway/cli`), `railway login`, `railway link`, then set two service variables on Railway:
+  - `GEMINI_API_KEY` — same value as on Vercel
+  - `CORS_ALLOWED_ORIGINS` — `https://www.adelana.art,*.jxeers-projects.vercel.app`
+  `railway.json` already sets the build (`npm run build`), start (`npm start`) and health check (`/healthz`).
+- [ ] **Cut the frontend over** — once Railway has a URL, set `VITE_API_BASE_URL` on the Vercel project to the Railway origin and push. Vite inlines it at build time, so the frontend must be **rebuilt** for it to take effect.
+- [ ] **Retire the duplicate Vercel function** — after the cutover the same endpoint is live in two places. Either delete the root `api/` directory (Vercel then serves static only) or keep it as a deliberate fallback. Leaving both is a maintenance trap and doubles the Gemini attack surface.
+- [ ] **No local `.env`** — `GEMINI_API_KEY` is unset locally, so the concierge chat returns the 500 "Our studio concierge is temporarily offline" locally. Create `.env` from `.env.example` before testing the chat path.
+- [ ] **Preview deployments lack the API key path check** — `GEMINI_API_KEY` is set for Preview on Vercel, but confirm a preview deployment's concierge answers with a real reply before relying on previews for review.
+- [ ] `APP_URL` is declared in `.env.example` but referenced nowhere in the code — wire it up or delete it.
 
 ### 4. Cleanup / correctness
 - [x] `server.ts:25` mounts `express.static("src/assets/images")` — **this directory does not exist.** Images actually live in `public/images`. Remove the dead mount (or move the images). → tracked under Open Task 0
@@ -114,3 +143,8 @@ Verified 2026-12-07: the app has **zero `aria-*` attributes, zero `role`, zero `
 - [x] `macroPrompt` confirmed dead data — never rendered, never sent to Gemini (verified 2026-12-07)
 - [x] **Production server boots** — removed the `import.meta.url` / `__dirname` block and the dead `src/assets/images` static mount from `server.ts`; the CJS bundle no longer throws `ERR_INVALID_ARG_TYPE` on load (2026-12-07)
 - [x] `PORT` env fallback + `GET /healthz` health check added to `server.ts` (2026-12-07)
+- [x] **Split-origin support** — `lib/cors.ts` shared CORS module, preflight handling in the concierge handler, `VITE_API_BASE_URL` on the client, `vercel.json` + `railway.json` deploy configs (2026-12-08)
+- [x] **SPA deep links fixed** — `/gallery` and friends returned 404 on the live Vercel site; the `vercel.json` rewrite now returns 200 HTML (verified on a preview deployment, 2026-12-08)
+- [x] **Vercel function import fixed** — `api/collector/chat.ts` importing `lib/cors.ts` broke the function with `ERR_MODULE_NOT_FOUND` (Vercel compiles `lib/cors.ts` to `lib/cors.js` but does not rewrite an explicit `.ts` specifier). Resolved with a `.js` specifier, which TypeScript's bundler resolution maps back to the `.ts` source.
+- [x] **Server bundle out of the static web root** — `dist/server.cjs` and its sourcemap were being served publicly; the bundle now builds to `build/server.cjs` (2026-12-08)
+- [x] `CORS_ALLOWED_ORIGINS` set on the Vercel project for Production and Preview (2026-12-08)

@@ -1,6 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+// NOTE: the `.js` specifier is deliberate and required. Vercel compiles this
+// file to ESM (`api/collector/chat.js`) and compiles `lib/cors.ts` to
+// `lib/cors.js`. Two forms fail here:
+//   - `"../../lib/cors.ts"` — Vercel does not rewrite the extension, so the
+//     built output kept a `.ts` specifier and Node failed with
+//     ERR_MODULE_NOT_FOUND.
+//   - `"../../lib/cors"` — the specifier stays extensionless, and Node's ESM
+//     resolver does no extension guessing.
+// `"../../lib/cors.js"` is compiled to a correct `.js` reference, and
+// TypeScript's bundler resolution maps it back to `lib/cors.ts` for type
+// checking, as does the esbuild bundle for the Railway server.
+import { applyCorsHeaders, handlePreflight } from "../../lib/cors.js";
 
 dotenv.config();
 
@@ -53,6 +65,17 @@ async function sleep(ms: number) {
 }
 
 export default async function handler(req: IncomingMessage & { body?: any }, res: ServerResponse) {
+  // CORS preflight. Answered before anything else so an OPTIONS request can
+  // never reach the Gemini call. This handler runs both as a Vercel function
+  // and as an Express route on Railway, so handling it here covers both.
+  if (handlePreflight(req, res)) {
+    return;
+  }
+
+  // Attach the CORS response headers to every reply, including errors, so the
+  // browser can actually read the body of a failed request.
+  applyCorsHeaders(req, res);
+
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
     return;

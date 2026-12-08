@@ -8,6 +8,28 @@ interface ConciergeProps {
   selectedArtworkId: string;
 }
 
+/**
+ * Base URL of the concierge API.
+ *
+ * Empty string means "same origin", which is what the Vercel deployment uses
+ * when the endpoint is served as a function from the same domain. Once the
+ * backend is hosted separately (Railway), set `VITE_API_BASE_URL` to its
+ * origin and the browser will talk to it directly — the backend answers the
+ * CORS preflight for the allowed origins.
+ *
+ * Vite inlines `VITE_`-prefixed variables at BUILD time, so this has to be
+ * set on the Vercel project before a rebuild, not just at runtime.
+ */
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+
+/**
+ * Formspree endpoint for the collector inquiry form. Configurable via
+ * `VITE_FORMSPREE_ENDPOINT` so a staging deployment can point at a different
+ * form; falls back to the production form ID.
+ */
+const FORMSPREE_ENDPOINT =
+  import.meta.env.VITE_FORMSPREE_ENDPOINT || "https://formspree.io/f/mojgeblr";
+
 export default function Concierge({ selectedArtworkId }: ConciergeProps) {
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -73,7 +95,7 @@ export default function Concierge({ selectedArtworkId }: ConciergeProps) {
         text: m.text
       }));
 
-      const response = await fetch("/api/collector/chat", {
+      const response = await fetch(`${API_BASE_URL}/api/collector/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
@@ -127,7 +149,7 @@ export default function Concierge({ selectedArtworkId }: ConciergeProps) {
     const targetArt = ARTWORKS.find((a) => a.id === selectedArtId) || ARTWORKS[0];
 
     try {
-      const response = await fetch("https://formspree.io/f/mojgeblr", {
+      const response = await fetch(FORMSPREE_ENDPOINT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
