@@ -89,9 +89,10 @@ The app is a long-running Express server that holds a server-side `GEMINI_API_KE
 - [x] SPA rewrite for Vercel — `vercel.json` adds `/(.*) → /index.html`. Verified on a preview: `/gallery` now returns 200 HTML (it returned **404** on production before this)
 - [x] Server bundle moved out of the static web root — `esbuild` now emits `build/server.cjs` instead of `dist/server.cjs`, so the server source and its sourcemap are no longer publicly served from `dist/`
 - [x] `npm start` → `node build/server.cjs`; `npm run clean` → `rm -rf dist build`
-- [ ] **Deploy the backend to Railway** — install the CLI (`npm i -g @railway/cli`), `railway login`, `railway link`, then set two service variables on Railway:
+- [ ] **Deploy the backend to Railway** — install the CLI (`npm i -g @railway/cli`), `railway login`, `railway link`, then set these service variables on the Railway service:
   - `GEMINI_API_KEY` — same value as on Vercel
   - `CORS_ALLOWED_ORIGINS` — `https://www.adelana.art,*.jxeers-projects.vercel.app`
+  - `NODE_ENV=production` — **required**. `server.ts` branches on this: without it the server starts Vite in middleware mode (the dev path) instead of serving the built `dist/`. Set it explicitly rather than relying on the platform default.
   `railway.json` already sets the build (`npm run build`), start (`npm start`) and health check (`/healthz`).
 - [ ] **Cut the frontend over** — once Railway has a URL, set `VITE_API_BASE_URL` on the Vercel project to the Railway origin and push. Vite inlines it at build time, so the frontend must be **rebuilt** for it to take effect.
 - [ ] **Retire the duplicate Vercel function** — after the cutover the same endpoint is live in two places. Either delete the root `api/` directory (Vercel then serves static only) or keep it as a deliberate fallback. Leaving both is a maintenance trap and doubles the Gemini attack surface.
